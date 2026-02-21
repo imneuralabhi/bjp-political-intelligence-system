@@ -1,0 +1,264 @@
+{
+  "name": "PolitiSense Batch Delivery",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "760b2f2d-9e6b-417b-a46d-4c15fbce7a46",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "ecffd9cd-f0d8-4052-b9a1-495761cf82ce",
+      "name": "Webhook",
+      "webhookId": "760b2f2d-9e6b-417b-a46d-4c15fbce7a46"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Expand batch payload into individual delivery tasks (one per recipient × channel)\nconst data = $input.first().json;\nconst { briefing_id, selected_channels, recipients, outputs } = data;\n\nconst tasks = [];\nfor (const recipient of recipients) {\n  for (const channel of selected_channels) {\n    if (channel === 'telegram' && recipient.telegram_chat_id) {\n      tasks.push({\n        briefing_id,\n        channel: 'telegram',\n        recipient_name: recipient.name,\n        telegram_chat_id: String(recipient.telegram_chat_id),\n        text: `*PolitiSense Brief — ${recipient.name}*\\n${outputs.telegram}`,\n        skipped: false\n      });\n    } else if (channel === 'email' && recipient.email) {\n      tasks.push({\n        briefing_id,\n        channel: 'email',\n        recipient_name: recipient.name,\n        email: recipient.email,\n        email_subject: outputs.email_subject,\n        email_body: outputs.email_body,\n        skipped: false\n      });\n    } else {\n      tasks.push({\n        briefing_id,\n        channel,\n        recipient_name: recipient.name,\n        skipped: true\n      });\n    }\n  }\n}\n\nreturn tasks.map(t => ({ json: t }));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "id": "ae1c3d5f-1234-4abc-9001-aabbccdd0001",
+      "name": "Expand Tasks"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.channel }}",
+                    "rightValue": "telegram",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "sw-tg-001"
+                  },
+                  {
+                    "leftValue": "={{ $json.skipped }}",
+                    "rightValue": true,
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "false"
+                    },
+                    "id": "sw-tg-002"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.channel }}",
+                    "rightValue": "email",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "sw-em-001"
+                  },
+                  {
+                    "leftValue": "={{ $json.skipped }}",
+                    "rightValue": true,
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "false"
+                    },
+                    "id": "sw-em-002"
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        440,
+        0
+      ],
+      "id": "9ec722d1-56b1-4550-85e7-36d8b7934173",
+      "name": "Route by Channel"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        660,
+        -120
+      ],
+      "id": "24b72272-7ce1-40c1-a5b9-1c39ed08773a",
+      "name": "Send Telegram",
+      "credentials": {
+        "telegramApi": {
+          "id": "QnY3WRZcn4iPeFXg",
+          "name": "Telegram account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.email }}",
+        "subject": "={{ $json.email_subject }}",
+        "message": "={{ $json.email_body }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        120
+      ],
+      "id": "190eae1c-2a78-4ca9-9003-8194beb86d06",
+      "name": "Send Email",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "gFJCajrUg5zKrD3V",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build delivery report from all task results\nconst items = $input.all();\nconst briefing_id = items[0]?.json?.briefing_id ?? 'unknown';\n\nconst report = {\n  briefing_id,\n  delivery: {\n    telegram: { sent: 0, skipped: 0, failed: 0 },\n    email: { sent: 0, skipped: 0, failed: 0 }\n  },\n  timestamp: new Date().toISOString()\n};\n\nfor (const item of items) {\n  const ch = item.json?.channel;\n  if (ch === 'telegram' || ch === 'email') {\n    if (item.json?.skipped) {\n      report.delivery[ch].skipped++;\n    } else {\n      report.delivery[ch].sent++;\n    }\n  }\n}\n\nreturn [{ json: report }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ],
+      "id": "ae1c3d5f-1234-4abc-9001-aabbccdd0002",
+      "name": "Build Report"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}"
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        0
+      ],
+      "id": "ae1c3d5f-1234-4abc-9001-aabbccdd0003",
+      "name": "Respond to Webhook"
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Expand Tasks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Expand Tasks": {
+      "main": [
+        [
+          {
+            "node": "Route by Channel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Channel": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Telegram": {
+      "main": [
+        [
+          {
+            "node": "Build Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Email": {
+      "main": [
+        [
+          {
+            "node": "Build Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Report": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "id": "Th7c07sNdgjAy4MZ"
+}
